@@ -2,7 +2,7 @@ import { Router } from 'express';
 import bcrypt from 'bcryptjs';
 import { User } from '../models/User.js';
 import { Role } from '../models/Role.js';
-import { requireAuth, requirePerm, resolvePermissions, within } from '../middleware/auth.js';
+import { requireAuth, requirePerm, resolvePermissions, within, myFunctionIds, functionsWithin } from '../middleware/auth.js';
 import { logEvent } from '../services/audit.js';
 
 export const usersRouter = Router();
@@ -25,13 +25,15 @@ async function outOfReach(req, target) {
   if (req.user.roleType === 'superadmin') return null;
   if (['admin', 'superadmin'].includes(target.roleType)) return 'Only the superadmin can change an admin account';
   if (!within(await resolvePermissions(target), req.perms || [])) return 'This user has permissions you do not have';
+  if (!functionsWithin(await myFunctionIds(target), await myFunctionIds(req.user) ?? null)) return 'This user runs functions you do not';
   return null;
 }
 async function roleBeyond(req, roleId) {
   if (req.user.roleType === 'superadmin') return null;
   const role = await Role.findById(roleId).lean();
   if (!role) return 'valid roleId required for custom role';
-  return within(role.permissions, req.perms || []) ? null : 'This role has permissions you do not have';
+  if (!within(role.permissions, req.perms || [])) return 'This role has permissions you do not have';
+  return functionsWithin(role.functionIds, await myFunctionIds(req.user)) ? null : 'This role runs functions your role does not';
 }
 
 usersRouter.get('/', async (_req, res) => {

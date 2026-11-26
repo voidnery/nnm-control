@@ -259,6 +259,25 @@ await check('within their permissions it works; a name is a string, not a query'
   assert.equal((await call('POST', '/roles', { token: roler, body: { name: { $ne: '' }, permissions: [] } })).status, 400);
 });
 
+console.log('\nNN-3 — FUNCTIONS GO WITH THE ROLE, AND ONLY AS FAR AS ONE\'S OWN:');
+ROLES['r-fn'] = { _id: 'r-fn', name: 'runner', permissions: ['servers.view'], functionIds: ['f1', 'f2'] };
+mk('runner', { roleId: 'r-fn' });
+
+await check('a role manager cannot put functions their own role does not run into a role', async () => {
+  assert.equal((await call('POST', '/roles', { token: roler, body: { name: 'all-fns', permissions: ['servers.view'], functionIds: ['f1'] } })).status, 403);
+  assert.equal((await call('PUT', '/roles/r-view', { token: roler, body: { functionIds: ['f2'] } })).status, 403);
+  assert.equal((await call('PUT', '/roles/r-fn', { token: roler, body: { description: 'x' } })).status, 403, 'a role running more than them');
+  ROLES['r-roles'].functionIds = ['f1'];
+  assert.equal((await call('POST', '/roles', { token: roler, body: { name: 'one-fn', permissions: ['servers.view'], functionIds: ['f1'] } })).status, 201);
+  ROLES['r-roles'].functionIds = [];
+});
+
+await check('a user manager cannot hand such a role out, nor reach a user who runs more', async () => {
+  assert.equal((await call('PUT', '/users/viewer', { token: mgr, body: { roleType: 'custom', roleId: 'r-fn' } })).status, 403);
+  assert.equal((await call('POST', '/users', { token: mgr, body: { username: 'puppet', password: 'p', roleType: 'custom', roleId: 'r-fn' } })).status, 403);
+  assert.equal((await call('PUT', '/users/runner', { token: mgr, body: { password: 'x12345678' } })).status, 403);
+});
+
 await check('the superadmin still writes any role', async () => {
   assert.equal((await call('PUT', '/roles/r-view', { token: session('boss'), body: { permissions: ['servers.view', 'servers.manage'] } })).status, 200);
 });

@@ -24,6 +24,8 @@ After the upgrade everyone signs in once more: sessions issued by earlier versio
 - **`roles.manage` is no longer a way up either (NN-3).** Its holder could write every permission of the
   catalog into any role, their own included. Now, unless you are the superadmin, a role may hold only
   permissions you have, and you cannot change or delete your own role or a role wider than you.
+  The same holds for the functions a role may run: a role you create, change or hand out may run only
+  functions your own role runs, and a user who runs more is out of your reach.
 - **No start without a real signing secret (NN-7, in part).** Without `JWT_SECRET` the backend used to
   run on a built-in fallback that anyone can read in the source. It now refuses to start unless the secret
   is at least 32 characters. Installed panels are not affected by this: on upgrade the package generates a

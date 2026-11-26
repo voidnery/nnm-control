@@ -16,6 +16,16 @@ export async function resolvePermissions(user) {
 // (routes/users.js, routes/roles.js; NN-3).
 export const within = (perms, mine) => (mine || []).includes('*') || (perms || []).every(p => (mine || []).includes(p));
 
+// The functions a user may run (routes/functions.js): all for an admin or the superadmin (null), the
+// role's own list for everyone else. A role — and so a user — handed out by someone may run only functions
+// that someone may run (NN-3).
+export async function myFunctionIds(user) {
+  if (user.roleType !== 'custom') return null;
+  const role = user.roleId ? await Role.findById(user.roleId).lean() : null;
+  return (role?.functionIds || []).map(String);
+}
+export const functionsWithin = (ids, mine) => mine === null || (ids || []).every(id => mine.includes(String(id)));
+
 export function hasPerm(perms, key) {
   return perms.includes('*') || perms.includes(key);
 }
