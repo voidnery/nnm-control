@@ -2,7 +2,7 @@ import { Router } from 'express';
 import bcrypt from 'bcryptjs';
 import { User } from '../models/User.js';
 import { Role } from '../models/Role.js';
-import { requireAuth, requirePerm } from '../middleware/auth.js';
+import { requireAuth, requirePerm, resolvePermissions } from '../middleware/auth.js';
 import { logEvent } from '../services/audit.js';
 
 export const usersRouter = Router();
@@ -13,6 +13,27 @@ const pub = (u) => ({
   roleId: u.roleId, active: u.active, createdAt: u.createdAt,
   twoFactorEnabled: Boolean(u.twoFactor?.enabled),
 });
+
+// users.manage must not be a way up (security finding NN-3, HQ T-0071). It used to let its holder set the
+// password and reset the 2FA of an admin — and sign in as them — and give themself any role. Now, unless
+// you are the superadmin:
+//   * admins (and the superadmin) are out of reach — their password, role, state, 2FA, deletion;
+//   * so is anyone whose permissions go beyond yours;
+//   * a role you assign may hold only permissions you have yourself;
+//   * your own role and state are not yours to change here.
+const within = (perms, mine) => mine.includes('*') || (perms || []).every(p => mine.includes(p));
+async function outOfReach(req, target) {
+  if (req.user.roleType === 'superadmin') return null;
+  if (['admin', 'superadmin'].includes(target.roleType)) return 'Only the superadmin can change an admin account';
+  if (!within(await resolvePermissions(target), req.perms || [])) return 'This user has permissions you do not have';
+  return null;
+}
+async function roleBeyond(req, roleId) {
+  if (req.user.roleType === 'superadmin') return null;
+  const role = await Role.findById(roleId).lean();
+  if (!role) return 'valid roleId required for custom role';
+  return within(role.permissions, req.perms || []) ? null : 'This role has permissions you do not have';
+}
 
 usersRouter.get('/', async (_req, res) => {
   const users = await User.find().sort({ createdAt: 1 });
@@ -29,8 +50,11 @@ usersRouter.post('/', async (req, res) => {
   }
   if (roleType === 'custom') {
     if (!roleId || !(await Role.findById(roleId))) return res.status(400).json({ error: 'valid roleId required for custom role' });
+    const beyond = await roleBeyond(req, roleId);
+    if (beyond) return res.status(403).json({ error: beyond });
   }
-  if (await User.findOne({ username })) return res.status(409).json({ error: 'username already exists' });
+  if (typeof username !== 'string' || typeof password !== 'string') return res.status(400).json({ error: 'username and password must be strings' });
+  if (await User.findOne({ username: String(username) })) return res.status(409).json({ error: 'username already exists' });
   const user = await User.create({
     username,
     passwordHash: await bcrypt.hash(password, 10),
@@ -49,6 +73,17 @@ usersRouter.put('/:id', async (req, res) => {
     return res.status(403).json({ error: 'Superadmin account is protected' });
   }
   const { password, roleType, roleId, active } = req.body || {};
+  const refused = await outOfReach(req, target);
+  if (refused) return res.status(403).json({ error: refused });
+  const self = String(req.user.id) === String(target.id);
+  if (self && req.user.roleType !== 'superadmin' && (roleType !== undefined || roleId !== undefined || active !== undefined)) {
+    return res.status(403).json({ error: 'You cannot change your own role or state' });
+  }
+  const newRole = roleType === 'custom' ? (roleId || target.roleId) : (roleId !== undefined && target.roleType === 'custom' ? roleId : null);
+  if (newRole) {
+    const beyond = await roleBeyond(req, newRole);
+    if (beyond) return res.status(403).json({ error: beyond });
+  }
   if (target.roleType !== 'superadmin') {
     if (roleType && ['admin', 'custom'].includes(roleType)) {
       if (roleType === 'admin' && req.user.roleType !== 'superadmin') {
@@ -74,6 +109,8 @@ usersRouter.post('/:id/reset-2fa', async (req, res) => {
   if (target.roleType === 'superadmin' && req.user.roleType !== 'superadmin') {
     return res.status(403).json({ error: 'Only the superadmin can reset the superadmin account' });
   }
+  const refused = await outOfReach(req, target);
+  if (refused) return res.status(403).json({ error: refused });
   target.twoFactor = { enabled: false, secret: '', pendingSecret: '', backupCodes: [] };
   target.markModified('twoFactor');
   await target.save();
@@ -88,6 +125,8 @@ usersRouter.delete('/:id', async (req, res) => {
   if (target.roleType === 'admin' && req.user.roleType !== 'superadmin') {
     return res.status(403).json({ error: 'Only superadmin can delete admins' });
   }
+  const refused = await outOfReach(req, target);
+  if (refused) return res.status(403).json({ error: refused });
   await target.deleteOne();
   res.json({ ok: true });
 });

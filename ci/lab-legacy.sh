@@ -83,6 +83,7 @@ if [ "$SCEN" != fresh ]; then
   wait_for 300 api_up || fail "1:$OLD не поднялась"
   setup_admin
   T=$(login); [ -n "$T" ] || fail "вход в 1:$OLD"
+  OLD_T=$T
   # Данные, которые обязаны пережить обновление: пользователь (сам вход) и плейлист.
   api POST /api/playlists '{"name":"lab-marker","description":"до обновления"}' "$T" >/dev/null
   [ "$(code)" = 201 ] || fail "плейлист в 1:$OLD: HTTP $(code)"
@@ -131,6 +132,11 @@ T=$(login); [ -n "$T" ] || fail "вход в $VER"
 if [ "$SCEN" != fresh ]; then
   api GET /api/playlists '' "$T" | grep -q '"lab-marker"' || fail "плейлист, созданный в $OLD, пропал"
   log "данные $OLD на месте"
+  # 1.32.2 (NN-1): сессия прежней версии — без типа — больше не принимается, нужен новый вход.
+  if [ -n "${OLD_T:-}" ]; then
+    api GET /api/auth/me '' "$OLD_T" > /dev/null; [ "$(code)" = 401 ] || fail "сессия $OLD принята после обновления: $(code)"
+    log "сессия $OLD отклонена, новый вход работает"
+  fi
 fi
 
 # OpenAPI — без токена; всё остальное в /api/v1 — с токеном.

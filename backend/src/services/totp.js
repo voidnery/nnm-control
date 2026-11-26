@@ -48,14 +48,19 @@ export function totpAt(secretB32, timeSec = Date.now() / 1000, step = 30) {
   return hotp(secretB32, Math.floor(timeSec / step));
 }
 
-// Verify with a +/- window (default 1 step) to tolerate clock skew.
-export function verifyTotp(secretB32, token, { window = 1, timeSec = Date.now() / 1000, step = 30 } = {}) {
-  if (!token || !/^\d{6}$/.test(String(token))) return false;
+// The time step a code belongs to, within a +/- window (default 1 step) to tolerate clock skew; null if
+// it matches none. Sign-in keeps the last step it accepted, so a code is good once (NN-2).
+export function matchTotpStep(secretB32, token, { window = 1, timeSec = Date.now() / 1000, step = 30 } = {}) {
+  if (!token || !/^\d{6}$/.test(String(token))) return null;
   const counter = Math.floor(timeSec / step);
   for (let w = -window; w <= window; w++) {
-    if (hotp(secretB32, counter + w) === String(token)) return true;
+    if (hotp(secretB32, counter + w) === String(token)) return counter + w;
   }
-  return false;
+  return null;
+}
+
+export function verifyTotp(secretB32, token, opts) {
+  return matchTotpStep(secretB32, token, opts) !== null;
 }
 
 export function otpauthUri(secretB32, account, issuer = 'NNM Control') {

@@ -1,15 +1,16 @@
 import { logEvent } from '../services/audit.js';
 import { Router } from 'express';
 import bcrypt from 'bcryptjs';
-import jwt from 'jsonwebtoken';
-import { config } from '../config.js';
 import { User } from '../models/User.js';
 import { requireAuth, resolvePermissions } from '../middleware/auth.js';
-import { generateSecret, verifyTotp, otpauthUri } from '../services/totp.js';
+import { generateSecret, verifyTotp, matchTotpStep, otpauthUri } from '../services/totp.js';
+import { signSession, signTicket, verifyTicket } from '../services/sessionTokens.js';
+import { blockedFor, failed, succeeded, ticketAttempt } from '../services/loginGuard.js';
 import crypto from 'crypto';
 
 async function issueSession(user, req, res) {
-  const token = jwt.sign({ sub: user.id, username: user.username }, config.jwtSecret, { expiresIn: config.jwtTtl });
+  const token = signSession(user);
+  succeeded({ username: user.username, ip: req.ip });
   const perms = await resolvePermissions(user);
   logEvent({ req, username: user.username, action: 'auth:login', outcome: 'ok', status: 200 });
   res.json({ token, user: { id: user.id, username: user.username, roleType: user.roleType, permissions: perms, preferences: user.preferences || {} } });
@@ -22,24 +23,39 @@ function genBackupCodes(n = 10) {
 
 export const authRouter = Router();
 
+// Too many failures for this name or address: 429 before anything is compared (NN-2).
+function refuseIfBlocked(who, res) {
+  const wait = blockedFor(who);
+  if (!wait) return false;
+  res.set('Retry-After', String(wait));
+  res.status(429).json({ error: `Too many failed attempts, try again in ${Math.ceil(wait / 60)} min`, code: 'too_many_attempts' });
+  return true;
+}
+
 authRouter.post('/login', async (req, res) => {
   const { username, password } = req.body || {};
   if (!username || !password) return res.status(400).json({ error: 'username and password required' });
-  const user = await User.findOne({ username });
+  // A string, always: an object here was a Mongo operator ({"$regex": "^a"}) — a way to probe names (NN-2).
+  if (typeof username !== 'string' || typeof password !== 'string') return res.status(400).json({ error: 'username and password must be strings' });
+  const who = { username, ip: req.ip };
+  if (refuseIfBlocked(who, res)) return;
+  const user = await User.findOne({ username: String(username) });
   if (!user || !user.active) {
+    failed(who);
     logEvent({ req, username, action: 'auth:login', outcome: 'error', status: 401, detail: { reason: 'unknown or inactive user' } });
     return res.status(401).json({ error: 'Invalid credentials' });
   }
   const ok = await bcrypt.compare(password, user.passwordHash);
   if (!ok) {
+    failed(who);
     logEvent({ req, username, action: 'auth:login', outcome: 'error', status: 401, detail: { reason: 'bad password' } });
     return res.status(401).json({ error: 'Invalid credentials' });
   }
   // Password OK. If 2FA is enabled, issue a short-lived ticket instead of a
   // session token; the client must complete /login/2fa with a TOTP or backup
-  // code. The ticket is a signed JWT that grants NOTHING except step 2.
+  // code. The ticket grants NOTHING except step 2: requireAuth refuses it (services/sessionTokens.js).
   if (user.twoFactor?.enabled) {
-    const ticket = jwt.sign({ sub: user.id, twofa: true }, config.jwtSecret, { expiresIn: '5m' });
+    const ticket = signTicket(user);
     return res.json({ twoFactorRequired: true, ticket });
   }
   await issueSession(user, req, res);
@@ -50,13 +66,21 @@ authRouter.post('/login/2fa', async (req, res) => {
   const { ticket, code } = req.body || {};
   if (!ticket || !code) return res.status(400).json({ error: 'ticket and code required' });
   let payload;
-  try { payload = jwt.verify(ticket, config.jwtSecret); } catch { return res.status(401).json({ error: 'Ticket expired, log in again' }); }
-  if (!payload.twofa) return res.status(401).json({ error: 'Invalid ticket' });
+  try { payload = verifyTicket(String(ticket)); } catch { return res.status(401).json({ error: 'Ticket expired, log in again' }); }
   const user = await User.findById(payload.sub);
   if (!user || !user.active || !user.twoFactor?.enabled) return res.status(401).json({ error: 'Invalid ticket' });
+  const who = { username: user.username, ip: req.ip };
+  if (refuseIfBlocked(who, res)) return;
+  // Five codes per ticket, then the password again (NN-2).
+  if (!ticketAttempt(payload.jti, payload.exp)) return res.status(401).json({ error: 'Too many codes for this sign-in, log in again', code: 'ticket_used_up' });
 
   const clean = String(code).replace(/\s/g, '');
-  if (verifyTotp(user.twoFactor.secret, clean)) {
+  const step = matchTotpStep(user.twoFactor.secret, clean);
+  // A code already used at sign-in is not accepted again, even inside its 90 seconds (NN-2).
+  if (step !== null && step > (user.twoFactor.lastStep ?? -1)) {
+    user.twoFactor.lastStep = step;
+    user.markModified('twoFactor');
+    await user.save();
     logEvent({ req, username: user.username, action: 'auth:2fa_verify', outcome: 'ok', status: 200 });
     return issueSession(user, req, res);
   }
@@ -70,7 +94,8 @@ authRouter.post('/login/2fa', async (req, res) => {
       return issueSession(user, req, res);
     }
   }
-  logEvent({ req, username: user.username, action: 'auth:2fa_verify', outcome: 'error', status: 401 });
+  failed(who);
+  logEvent({ req, username: user.username, action: 'auth:2fa_verify', outcome: 'error', status: 401, detail: step !== null ? { reason: 'code already used' } : undefined });
   res.status(401).json({ error: 'Invalid code' });
 });
 

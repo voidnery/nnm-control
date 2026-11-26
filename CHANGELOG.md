@@ -1,5 +1,29 @@
 # Changelog
 
+## 1.32.2 — security fixes: two-factor sign-in, sign-in limits, user management (HQ T-0071)
+
+Released through the old path (GitHub Pages APT, `1:1.32.2`): `sudo apt update && sudo apt upgrade`.
+After the upgrade everyone signs in once more: sessions issued by earlier versions are no longer accepted.
+
+### Безопасность
+
+- **Critical — two-factor sign-in could be skipped (NN-1).** The short-lived ticket handed out after a
+  correct password was signed like a session, and the panel accepted it as one: knowing the password was
+  enough, the second factor protected nothing — on every panel route and on `/api/v1`. Now a session and
+  a ticket differ in type, audience and signing key (`services/sessionTokens.js`); every protected route
+  accepts only a full session, and the 2FA step accepts only a ticket, for five minutes. Users with 2FA
+  should check the audit log for sign-ins they do not recognise.
+- **Sign-in limits (NN-2).** Ten failures for a user name or thirty for an address within 15 minutes block
+  both sign-in steps for the rest of the window (`429` with `Retry-After`); one ticket takes at most five
+  codes; a TOTP code is accepted once; a user name that is not a string (a database operator such as
+  `{"$regex": "^a"}`, which could list names) is refused.
+- **`users.manage` is no longer a way to take over an admin (NN-3).** Unless you are the superadmin, admin
+  accounts and users whose permissions go beyond yours are out of reach (password, role, state, 2FA reset,
+  deletion), a role you assign may hold only permissions you have, and your own role and state are not
+  yours to change on the Users page.
+- Not in this release: the panel served over plain HTTP by default and the agent's self-update without a
+  signature (NN-4) need a certificate and key arrangement of their own; they are planned separately.
+
 ## 1.32.1 — the API no longer spends the panel's WMSPanel budget (HQ T-0049)
 
 Released through the old path (GitHub Pages APT, `1:1.32.1`): `sudo apt update && sudo apt upgrade`.

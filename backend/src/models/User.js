@@ -16,6 +16,8 @@ const userSchema = new mongoose.Schema({
     secret: { type: String, default: '', set: encryptField, get: decryptField },
     pendingSecret: { type: String, default: '', set: encryptField, get: decryptField },
     backupCodes: { type: [String], default: [] },
+    // The TOTP step of the last code accepted at sign-in: a code is good once (routes/auth.js, NN-2).
+    lastStep: { type: Number, default: -1 },
   },
   // Per-user UI preferences (profile settings).
   preferences: {

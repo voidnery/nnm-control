@@ -1,5 +1,4 @@
-import jwt from 'jsonwebtoken';
-import { config } from '../config.js';
+import { verifySession } from '../services/sessionTokens.js';
 import { User } from '../models/User.js';
 import { Role } from '../models/Role.js';
 
@@ -17,13 +16,14 @@ export function hasPerm(perms, key) {
   return perms.includes('*') || perms.includes(key);
 }
 
-// JWT auth: expects "Authorization: Bearer <token>".
+// JWT auth: expects "Authorization: Bearer <token>" holding a full session — never a 2FA ticket
+// (services/sessionTokens.js, NN-1).
 export async function requireAuth(req, res, next) {
   try {
     const header = req.headers.authorization || '';
     const token = header.startsWith('Bearer ') ? header.slice(7) : null;
     if (!token) return res.status(401).json({ error: 'No token' });
-    const payload = jwt.verify(token, config.jwtSecret);
+    const payload = verifySession(token);
     const user = await User.findById(payload.sub);
     if (!user || !user.active) return res.status(401).json({ error: 'User inactive or missing' });
     req.user = user;
