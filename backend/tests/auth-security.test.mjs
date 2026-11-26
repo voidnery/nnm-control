@@ -44,16 +44,40 @@ const ROLES = {
 User.findOne = async (q) => [...users.values()].find(u => typeof q.username === 'string' && u.username === q.username) || null;
 User.findById = async (id) => users.get(String(id)) || null;
 User.create = async (d) => mk(d.username, d);
-Role.findById = (id) => ({ lean: async () => ROLES[id] || null, then: (r, j) => Promise.resolve(ROLES[id] || null).then(r, j) });
+// The conditional write claimStep() relies on, with a yield in between as a database has.
+User.updateOne = async (q, u) => {
+  await new Promise(r => setImmediate(r));
+  const doc = users.get(String(q._id));
+  const step = u.$set['twoFactor.lastStep'];
+  if (!doc || !((doc.twoFactor.lastStep ?? -1) < step)) return { modifiedCount: 0 };
+  doc.twoFactor.lastStep = step;
+  return { modifiedCount: 1 };
+};
+// Roles: plain objects for users.js (lean) and documents with save() for roles.js.
+const roleDoc = (r) => (r ? Object.assign(r, { id: r._id, async save() { ROLES[r._id] = this; return this; } }) : null);
+const ROLE_STORE = {
+  install() {
+    Role.findById = (id) => ({ lean: async () => ROLES[id] || null, then: (r, j) => Promise.resolve(roleDoc(ROLES[id])).then(r, j) });
+    Role.findOne = async (q) => (typeof q.name === 'string' ? Object.values(ROLES).find(r => r.name === q.name) || null : null);
+    Role.create = async (d) => { const id = `r-${Object.keys(ROLES).length + 1}`; ROLES[id] = { _id: id, ...d }; return roleDoc(ROLES[id]); };
+    Role.findByIdAndDelete = async (id) => { const r = ROLES[id]; delete ROLES[id]; return r || null; };
+    User.countDocuments = async () => 0;
+  },
+};
 AuditLog.create = async () => ({});
+ROLE_STORE.install();
 
 const { authRouter } = await import('../src/routes/auth.js');
 const { usersRouter } = await import('../src/routes/users.js');
+const { rolesRouter } = await import('../src/routes/roles.js');
+const { v1Router } = await import('../src/api/v1.js');
 const app = express();
 app.set('trust proxy', false);
 app.use(express.json());
 app.use('/api/auth', authRouter);
 app.use('/api/users', usersRouter);
+app.use('/api/roles', rolesRouter);
+app.use('/api/v1', v1Router);
 const srv = await new Promise(r => { const s = app.listen(0, '127.0.0.1', () => r(s)); });
 const base = `http://127.0.0.1:${srv.address().port}/api`;
 const call = async (method, path, { token, body } = {}) => {
@@ -97,6 +121,13 @@ await check('an expired ticket is refused at the 2FA step (401)', async () => {
   const now = Math.floor(Date.now() / 1000);
   assert.equal(verifyTicket(real, { clockTimestamp: now + 60 }).typ, '2fa');
   assert.throws(() => verifyTicket(real, { clockTimestamp: now + 360 }), /expired/);
+});
+
+await check('the ticket is refused by the external API too (/api/v1 → 401)', async () => {
+  resetLoginGuard();
+  const t = (await call('POST', '/auth/login', { body: { username: 'admin', password: 'right-password' } })).json.ticket;
+  const r = await call('GET', '/v1/servers', { token: t });
+  assert.equal(r.status, 401);
 });
 
 await check('the old ticket shape (same secret, {twofa:true}) and a session without typ are not sessions', async () => {
@@ -149,6 +180,16 @@ await check(`one ticket takes ${LIMITS.codesPerTicket} codes, then the password 
   assert.equal(r.json.code, 'ticket_used_up');
 });
 
+await check('the same code sent twice at the same moment signs in once', async () => {
+  resetLoginGuard();
+  users.get('admin').twoFactor.lastStep = -1;
+  const code = codeAt();
+  const t1 = (await call('POST', '/auth/login', { body: { username: 'admin', password: 'right-password' } })).json.ticket;
+  const t2 = (await call('POST', '/auth/login', { body: { username: 'admin', password: 'right-password' } })).json.ticket;
+  const r = await Promise.all([t1, t2].map(t => call('POST', '/auth/login/2fa', { body: { ticket: t, code } })));
+  assert.deepEqual(r.map(x => x.status).sort(), [200, 401]);
+});
+
 await check('a TOTP code is good once', async () => {
   resetLoginGuard();
   users.get('admin').twoFactor.lastStep = -1;
@@ -190,6 +231,36 @@ await check('within their reach it still works', async () => {
 await check('the superadmin keeps full control', async () => {
   assert.equal((await call('PUT', '/users/admin', { token: session('boss'), body: { active: true } })).status, 200);
   assert.equal((await call('PUT', '/users/viewer', { token: session('boss'), body: { roleType: 'custom', roleId: 'r-wide' } })).status, 200);
+});
+
+console.log('\nNN-3 — roles.manage IS NOT A WAY UP:');
+ROLES['r-roles'] = { _id: 'r-roles', name: 'roles', permissions: ['roles.manage', 'servers.view'] };
+mk('roler', { roleId: 'r-roles' });
+const roler = session('roler');
+
+await check('a role manager cannot write a permission they lack into a role — new or existing', async () => {
+  const c = await call('POST', '/roles', { token: roler, body: { name: 'sneaky', permissions: ['servers.view', 'users.manage'] } });
+  assert.equal(c.status, 403);
+  assert.match(c.json.error, /users\.manage/);
+  assert.equal((await call('PUT', '/roles/r-view', { token: roler, body: { permissions: ['servers.view', 'servers.manage'] } })).status, 403);
+  assert.deepEqual(ROLES['r-view'].permissions, ['servers.view']);
+});
+
+await check('nor change or delete their own role, or a role wider than them', async () => {
+  assert.equal((await call('PUT', '/roles/r-roles', { token: roler, body: { permissions: ['roles.manage', 'servers.view'] } })).status, 403);
+  assert.equal((await call('DELETE', '/roles/r-roles', { token: roler })).status, 403);
+  assert.equal((await call('PUT', '/roles/r-wide', { token: roler, body: { description: 'x' } })).status, 403);
+  assert.equal((await call('DELETE', '/roles/r-wide', { token: roler })).status, 403);
+});
+
+await check('within their permissions it works; a name is a string, not a query', async () => {
+  assert.equal((await call('POST', '/roles', { token: roler, body: { name: 'viewers-2', permissions: ['servers.view'] } })).status, 201);
+  assert.equal((await call('PUT', '/roles/r-view', { token: roler, body: { description: 'read only' } })).status, 200);
+  assert.equal((await call('POST', '/roles', { token: roler, body: { name: { $ne: '' }, permissions: [] } })).status, 400);
+});
+
+await check('the superadmin still writes any role', async () => {
+  assert.equal((await call('PUT', '/roles/r-view', { token: session('boss'), body: { permissions: ['servers.view', 'servers.manage'] } })).status, 200);
 });
 
 srv.close();

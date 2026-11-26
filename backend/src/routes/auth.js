@@ -23,6 +23,18 @@ function genBackupCodes(n = 10) {
 
 export const authRouter = Router();
 
+// Takes a TOTP step for this user in one atomic write — only if it is later than the last one taken — so
+// the same code sent twice at once still signs in once (NN-2).
+async function claimStep(user, step) {
+  const r = await User.updateOne(
+    { _id: user._id, $or: [{ 'twoFactor.lastStep': { $lt: step } }, { 'twoFactor.lastStep': { $exists: false } }] },
+    { $set: { 'twoFactor.lastStep': step } },
+  );
+  if (r.modifiedCount !== 1) return false;
+  user.twoFactor.lastStep = step;
+  return true;
+}
+
 // Too many failures for this name or address: 429 before anything is compared (NN-2).
 function refuseIfBlocked(who, res) {
   const wait = blockedFor(who);
@@ -77,10 +89,7 @@ authRouter.post('/login/2fa', async (req, res) => {
   const clean = String(code).replace(/\s/g, '');
   const step = matchTotpStep(user.twoFactor.secret, clean);
   // A code already used at sign-in is not accepted again, even inside its 90 seconds (NN-2).
-  if (step !== null && step > (user.twoFactor.lastStep ?? -1)) {
-    user.twoFactor.lastStep = step;
-    user.markModified('twoFactor');
-    await user.save();
+  if (step !== null && await claimStep(user, step)) {
     logEvent({ req, username: user.username, action: 'auth:2fa_verify', outcome: 'ok', status: 200 });
     return issueSession(user, req, res);
   }

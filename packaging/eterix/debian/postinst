@@ -28,6 +28,20 @@ kv_set() { # atomic rewrite of one key, file stays 0600
 ensure_secret() {
   [ -n "$(kv_get "$ENVF" "$1")" ] || kv_set "$ENVF" "$1" "$(head -c "$2" /dev/urandom | od -An -tx1 | tr -d ' \n')"
 }
+# NN-7 (1.32.2): the panel refuses to start without a JWT_SECRET of 32+ characters. An install made
+# before may have none (the backend then ran on a built-in fallback) or a short one. On an upgrade such a
+# secret is replaced by a new one, and the old value — the key of the fields already encrypted in the
+# database — is kept as FIELD_SECRET, so nothing stored becomes unreadable. A fresh install has no old
+# value and gets just the new secret (ensure_secret below).
+fix_short_jwt_secret() {
+  _f="$1"; _prev="$2"
+  [ -n "$_prev" ] && [ -f "$_f" ] || return 0
+  _cur="$(sed -n 's/^JWT_SECRET=//p' "$_f" | head -n 1)"
+  [ "${#_cur}" -ge 32 ] && return 0
+  grep -q '^FIELD_SECRET=' "$_f" || printf 'FIELD_SECRET=%s\n' "${_cur:-dev_secret_change_me}" >> "$_f"
+  sed -i '/^JWT_SECRET=/d' "$_f"
+  echo "postinst: JWT_SECRET отсутствовал или был короче 32 символов — сгенерирован новый; прежний сохранён как FIELD_SECRET" >&2
+}
 valid_port() {
   case "$1" in ''|*[!0-9]*) return 1 ;; esac
   [ "$1" -ge 1 ] && [ "$1" -le 65535 ] && [ "$1" -ne 8580 ]
@@ -82,6 +96,7 @@ case "$1" in
       [ -n "$(kv_get "$ENVF" APP_PORT)" ] || kv_set "$ENVF" APP_PORT 8090
     fi
     [ -n "$(kv_get "$ENVF" MONGO_URI)" ] || kv_set "$ENVF" MONGO_URI "mongodb://mongo:27017/nnm_control"
+    fix_short_jwt_secret "$ENVF" "${2:-}"
     ensure_secret JWT_SECRET 32
     ensure_secret ZABBIX_TOKEN 24
     ensure_secret SETUP_TOKEN 16

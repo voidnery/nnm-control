@@ -83,7 +83,15 @@ if [ "$SCEN" != fresh ]; then
   wait_for 300 api_up || fail "1:$OLD не поднялась"
   setup_admin
   T=$(login); [ -n "$T" ] || fail "вход в 1:$OLD"
+  # 1.32.2 (NN-7): как у старых установок без JWT_SECRET — backend работал на запасном значении, и им же
+  # зашифрованы поля в базе. Обновление обязано сгенерировать секрет и не потерять эти поля.
+  sed -i '/^JWT_SECRET=/d' /etc/$P/$P.env
+  systemctl restart $P
+  wait_for 300 api_up || fail "1:$OLD без JWT_SECRET не поднялась"
+  T=$(login); [ -n "$T" ] || fail "вход в 1:$OLD без JWT_SECRET"
   OLD_T=$T
+  api PUT /api/settings '{"wmspanel":{"clientId":"lab","apiKey":"lab-key"}}' "$T" >/dev/null
+  [ "$(code)" = 200 ] || fail "ключ WMSPanel в 1:$OLD: HTTP $(code)"
   # Данные, которые обязаны пережить обновление: пользователь (сам вход) и плейлист.
   api POST /api/playlists '{"name":"lab-marker","description":"до обновления"}' "$T" >/dev/null
   [ "$(code)" = 201 ] || fail "плейлист в 1:$OLD: HTTP $(code)"
@@ -132,6 +140,11 @@ T=$(login); [ -n "$T" ] || fail "вход в $VER"
 if [ "$SCEN" != fresh ]; then
   api GET /api/playlists '' "$T" | grep -q '"lab-marker"' || fail "плейлист, созданный в $OLD, пропал"
   log "данные $OLD на месте"
+  # NN-7: секрет сгенерирован, прежний сохранён ключом полей — зашифрованное в $OLD читается.
+  grep -qE '^JWT_SECRET=[0-9a-f]{64}$' /etc/$P/$P.env || fail "обновление не сгенерировало JWT_SECRET"
+  grep -qx 'FIELD_SECRET=dev_secret_change_me' /etc/$P/$P.env || fail "обновление не сохранило прежний ключ полей"
+  [ "$(api GET /api/settings '' "$T" | json wmspanel.hasApiKey)" = true ] || fail "ключ WMSPanel, записанный в $OLD, не читается"
+  log "JWT_SECRET сгенерирован, зашифрованные поля $OLD читаются"
   # 1.32.2 (NN-1): сессия прежней версии — без типа — больше не принимается, нужен новый вход.
   if [ -n "${OLD_T:-}" ]; then
     api GET /api/auth/me '' "$OLD_T" > /dev/null; [ "$(code)" = 401 ] || fail "сессия $OLD принята после обновления: $(code)"

@@ -12,6 +12,10 @@ export async function resolvePermissions(user) {
   return [];
 }
 
+// Whether every permission of `perms` is among `mine` — the measure of what a user may hand out or reach
+// (routes/users.js, routes/roles.js; NN-3).
+export const within = (perms, mine) => (mine || []).includes('*') || (perms || []).every(p => (mine || []).includes(p));
+
 export function hasPerm(perms, key) {
   return perms.includes('*') || perms.includes(key);
 }

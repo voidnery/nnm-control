@@ -3,7 +3,7 @@
 // evaluate imports before the importing module's body.
 import './asyncGuard.js';
 import express from 'express';
-import { config } from './config.js';
+import { config, jwtSecretProblem } from './config.js';
 import { connectDb } from './db.js';
 import { healthz } from './healthz.js';
 import { reconcileTtl } from './services/ttlReconcile.js';
@@ -132,6 +132,12 @@ app.use((err, _req, res, _next) => {
 });
 
 const start = async () => {
+  // NN-7: never run on a missing or guessable signing secret.
+  const secretProblem = jwtSecretProblem();
+  if (secretProblem) {
+    console.error(`[fatal] ${secretProblem} — set it in /etc/nnm-control/nnm-control.env (sudo dpkg-reconfigure nnm-control generates one)`);
+    process.exit(1);
+  }
   await connectDb();
   // Retention in the schema is not retention in the database until something
   // makes it so: `expireAfterSeconds` is fixed when the index is created, and

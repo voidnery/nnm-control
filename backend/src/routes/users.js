@@ -2,7 +2,7 @@ import { Router } from 'express';
 import bcrypt from 'bcryptjs';
 import { User } from '../models/User.js';
 import { Role } from '../models/Role.js';
-import { requireAuth, requirePerm, resolvePermissions } from '../middleware/auth.js';
+import { requireAuth, requirePerm, resolvePermissions, within } from '../middleware/auth.js';
 import { logEvent } from '../services/audit.js';
 
 export const usersRouter = Router();
@@ -21,7 +21,6 @@ const pub = (u) => ({
 //   * so is anyone whose permissions go beyond yours;
 //   * a role you assign may hold only permissions you have yourself;
 //   * your own role and state are not yours to change here.
-const within = (perms, mine) => mine.includes('*') || (perms || []).every(p => mine.includes(p));
 async function outOfReach(req, target) {
   if (req.user.roleType === 'superadmin') return null;
   if (['admin', 'superadmin'].includes(target.roleType)) return 'Only the superadmin can change an admin account';

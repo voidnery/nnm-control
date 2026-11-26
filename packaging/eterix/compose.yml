@@ -38,6 +38,7 @@ services:
       - NODE_ENV=production
       - MONGO_URI=${MONGO_URI:-mongodb://mongo:27017/nnm_control}
       - JWT_SECRET=${JWT_SECRET}
+      - FIELD_SECRET=${FIELD_SECRET:-}
       - JWT_TTL=${JWT_TTL:-12h}
       - SETUP_TOKEN=${SETUP_TOKEN}
       - ZABBIX_TOKEN=${ZABBIX_TOKEN}

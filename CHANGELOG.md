@@ -15,13 +15,23 @@ After the upgrade everyone signs in once more: sessions issued by earlier versio
   should check the audit log for sign-ins they do not recognise.
 - **Sign-in limits (NN-2).** Ten failures for a user name or thirty for an address within 15 minutes block
   both sign-in steps for the rest of the window (`429` with `Retry-After`); one ticket takes at most five
-  codes; a TOTP code is accepted once; a user name that is not a string (a database operator such as
+  codes; a TOTP code is accepted once, even when sent twice at the same moment; a user name that is not a string (a database operator such as
   `{"$regex": "^a"}`, which could list names) is refused.
 - **`users.manage` is no longer a way to take over an admin (NN-3).** Unless you are the superadmin, admin
   accounts and users whose permissions go beyond yours are out of reach (password, role, state, 2FA reset,
   deletion), a role you assign may hold only permissions you have, and your own role and state are not
   yours to change on the Users page.
-- Not in this release: the panel served over plain HTTP by default and the agent's self-update without a
+- **`roles.manage` is no longer a way up either (NN-3).** Its holder could write every permission of the
+  catalog into any role, their own included. Now, unless you are the superadmin, a role may hold only
+  permissions you have, and you cannot change or delete your own role or a role wider than you.
+- **No start without a real signing secret (NN-7, in part).** Without `JWT_SECRET` the backend used to
+  run on a built-in fallback that anyone can read in the source. It now refuses to start unless the secret
+  is at least 32 characters. Installed panels are not affected by this: on upgrade the package generates a
+  new secret when it is missing or short, and keeps the old value as `FIELD_SECRET` — the key of the
+  fields already encrypted in the database (WMSPanel key, server tokens, 2FA secrets), so they stay
+  readable.
+- Not in this release: blocking by the pair of user name and address rather than by name alone (next
+  release); the rest of NN-7 (separate field key, tokens out of localStorage); the panel served over plain HTTP by default and the agent's self-update without a
   signature (NN-4) need a certificate and key arrangement of their own; they are planned separately.
 
 ## 1.32.1 — the API no longer spends the panel's WMSPanel budget (HQ T-0049)

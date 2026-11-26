@@ -24,6 +24,20 @@ set_var() {
         echo "${key}=${value}" >> "$ENV_FILE"
     fi
 }
+# NN-7 (1.32.2): the panel refuses to start without a JWT_SECRET of 32+ characters. An install made
+# before may have none (the backend then ran on a built-in fallback) or a short one. On an upgrade such a
+# secret is replaced by a new one, and the old value — the key of the fields already encrypted in the
+# database — is kept as FIELD_SECRET, so nothing stored becomes unreadable. A fresh install has no old
+# value and gets just the new secret (ensure_secret below).
+fix_short_jwt_secret() {
+  _f="$1"; _prev="$2"
+  [ -n "$_prev" ] && [ -f "$_f" ] || return 0
+  _cur="$(sed -n 's/^JWT_SECRET=//p' "$_f" | head -n 1)"
+  [ "${#_cur}" -ge 32 ] && return 0
+  grep -q '^FIELD_SECRET=' "$_f" || printf 'FIELD_SECRET=%s\n' "${_cur:-dev_secret_change_me}" >> "$_f"
+  sed -i '/^JWT_SECRET=/d' "$_f"
+  echo "postinst: JWT_SECRET отсутствовал или был короче 32 символов — сгенерирован новый; прежний сохранён как FIELD_SECRET" >&2
+}
 # ensure_secret KEY — generate only if absent (survives upgrades/reconfigure).
 ensure_secret() {
     key="$1"; bytes="$2"
@@ -42,6 +56,7 @@ set_var MONGO_URI "mongodb://mongo:27017/nnm_control"
 NCV="$(dpkg-query -W -f='${Version}' nnm-control 2>/dev/null || echo latest)"
 NCV="${NCV#*:}"
 set_var NC_VERSION "$NCV"
+fix_short_jwt_secret "$ENV_FILE" "${2:-}"
 ensure_secret JWT_SECRET 32
 ensure_secret ZABBIX_TOKEN 24
 ensure_secret SETUP_TOKEN 16

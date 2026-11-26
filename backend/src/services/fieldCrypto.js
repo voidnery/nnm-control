@@ -7,7 +7,9 @@
 import crypto from 'crypto';
 import { config } from '../config.js';
 
-const KEY = crypto.scryptSync(String(config.jwtSecret || 'nnm-insecure-default'), 'nnm-control-field-enc-v1', 32);
+// FIELD_SECRET, when set, is the secret the fields were encrypted with before the package replaced a missing
+// or short JWT_SECRET (1.32.2, NN-7) — kept so what is stored stays readable.
+const KEY = crypto.scryptSync(String(process.env.FIELD_SECRET || config.jwtSecret || 'nnm-insecure-default'), 'nnm-control-field-enc-v1', 32);
 const PREFIX = 'enc:v1:';
 
 export function encryptField(v) {
